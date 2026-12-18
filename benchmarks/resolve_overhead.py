@@ -31,6 +31,15 @@ class TransientService:
     pass
 
 
+class Repository:
+    pass
+
+
+class AutoWiredService:
+    def __init__(self, repository: Repository) -> None:
+        self.repository = repository
+
+
 def benchmark(name: str, operation: Callable[[], object]) -> Tuple[str, List[float]]:
     samples = timeit.repeat(operation, number=NUMBER, repeat=REPEAT)
     return name, samples
@@ -46,6 +55,9 @@ container = Container()
 container.register_singleton(SingletonService(), owned=False)
 container.register_scoped(ScopedService, ScopedService, owned=False)
 container.register_transient(TransientService, TransientService, owned=False)
+container.register_named("benchmark", SingletonService, owned=False)
+container.register_singleton(Repository(), owned=False)
+container.register_auto(AutoWiredService, owned=False)
 
 with container.scope("benchmark"):
     cases = [
@@ -54,6 +66,8 @@ with container.scope("benchmark"):
         ("Container.get singleton", lambda: container.get(SingletonService)),
         ("Container.get scoped", lambda: container.get(ScopedService)),
         ("Container.get transient", lambda: container.get(TransientService)),
+        ("Container.get named", lambda: container.get_named("benchmark")),
+        ("Container.get autowired", lambda: container.get(AutoWiredService)),
     ]
 
     results = [benchmark(name, operation) for name, operation in cases]

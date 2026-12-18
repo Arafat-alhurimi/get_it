@@ -12,11 +12,21 @@ All notable changes are documented here. The project follows Semantic Versioning
 - Added `Container.get_named()` and `Container.async_get_named()`.
 - Added `Container.register_auto()` for synchronous constructor autowiring based on type annotations.
 - Added a documented scope and limitations guide in `docs/LIMITATIONS.md`.
-- Expanded the local resolution benchmark to compare legacy `GetIt` and `Container` lifetimes.
+- Expanded the local resolution benchmark to compare legacy `GetIt` lookups with `Container` singleton, scoped, transient, named, and autowired lookups.
 
 ### Changed
 
 - Clarified the boundaries of `GetIt`, `Container`, and the FastAPI helpers in the README and documentation.
+- Kept the legacy `GetIt` API unchanged; the new registrations are application-owned `Container` APIs.
+
+### Testing and release
+
+- Added regression coverage for named resolution and constructor autowiring, including missing dependencies and unsupported constructor shapes.
+- Verified the package with 48 tests, Ruff, mypy, wheel and source builds, and `twine check`.
+- Published the wheel and source distribution as `v1.2.0` through the GitHub Actions PyPI Trusted Publishing/OIDC workflow.
+- Python 3.8 through 3.13 remained the tested support matrix.
+
+`register_auto()` only wires synchronous constructors from annotations. It does not construct asynchronous dependencies, inspect arbitrary factory signatures, or compile a dependency graph ahead of resolution. See `docs/LIMITATIONS.md` for the remaining boundaries.
 
 ## [1.1.0] - 2026-12-18
 
