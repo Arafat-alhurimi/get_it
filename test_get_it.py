@@ -708,6 +708,95 @@ class TestApplicationContainer:
         container.validate()
         assert container.get(Service).label == "default"
 
+    def test_graph_validation_reports_deep_cycle_with_full_path(self):
+        from get_it import CircularDependencyError, Container
+
+        class NodeA:
+            def __init__(self, node: "NodeB"):
+                self.node = node
+
+        class NodeB:
+            def __init__(self, node: "NodeC"):
+                self.node = node
+
+        class NodeC:
+            def __init__(self, node: "NodeD"):
+                self.node = node
+
+        class NodeD:
+            def __init__(self, node: "NodeE"):
+                self.node = node
+
+        class NodeE:
+            def __init__(self, node: "NodeB"):
+                self.node = node
+
+        container = Container()
+        for node in (NodeA, NodeB, NodeC, NodeD, NodeE):
+            container.register_auto(node, owned=False)
+
+        with pytest.raises(CircularDependencyError, match="NodeB.*NodeC.*NodeD.*NodeE.*NodeB"):
+            container.validate_graph()
+
+    def test_graph_validation_reports_missing_binding_at_end_of_deep_chain(self):
+        from get_it import Container, MissingDependencyError
+
+        class Root:
+            def __init__(self, service: "ServiceA"):
+                self.service = service
+
+        class ServiceA:
+            def __init__(self, service: "ServiceB"):
+                self.service = service
+
+        class ServiceB:
+            def __init__(self, service: "ServiceC"):
+                self.service = service
+
+        class MissingService:
+            pass
+
+        class ServiceC:
+            def __init__(self, service: "MissingService"):
+                self.service = service
+
+        container = Container()
+        for node in (Root, ServiceA, ServiceB, ServiceC):
+            container.register_auto(node, owned=False)
+
+        with pytest.raises(MissingDependencyError, match="MissingService"):
+            container.validate_graph()
+
+    def test_graph_validation_accepts_deep_acyclic_chain(self):
+        from get_it import Container
+
+        class Leaf:
+            pass
+
+        class Level4:
+            def __init__(self, leaf: Leaf):
+                self.leaf = leaf
+
+        class Level3:
+            def __init__(self, value: Level4):
+                self.value = value
+
+        class Level2:
+            def __init__(self, value: Level3):
+                self.value = value
+
+        class Level1:
+            def __init__(self, value: Level2):
+                self.value = value
+
+        container = Container()
+        container.register_singleton(Leaf(), owned=False)
+        for node in (Level4, Level3, Level2, Level1):
+            container.register_auto(node, owned=False)
+
+        container.validate_graph()
+        assert isinstance(container.get(Level1).value.value.value.leaf, Leaf)
+
     def test_named_async_resolution(self):
         async def scenario():
             from get_it import Container

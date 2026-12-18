@@ -183,6 +183,14 @@ python benchmarks/resolve_overhead.py
 
 It compares the legacy singleton and factory lookups with `Container` singleton, scoped, transient, named, and constructor-autowired lookups. Set `BENCHMARK_NUMBER` or `BENCHMARK_REPEAT` to change the sample size. Results depend on the interpreter and machine, so use the script to compare changes on the same setup rather than as a cross-machine performance claim.
 
+Profile the cached autowiring path with the standard-library profiler:
+
+```bash
+PROFILE_NUMBER=10000 python benchmarks/profile_autowiring.py
+```
+
+The recorded v1.3.0 run is documented in [docs/PROFILE_V1.3.0.md](docs/PROFILE_V1.3.0.md).
+
 ## Development
 
 ```bash

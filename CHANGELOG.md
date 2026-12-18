@@ -4,15 +4,29 @@ All notable changes are documented here. The project follows Semantic Versioning
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-18
+
 ### Added
 
 - Added `Container.validate_graph()` (and `validate()`) for missing bindings and circular dependencies declared by `register_auto()`.
 - Added `add_request_scope_middleware()` for one task-local `Container` scope per FastAPI HTTP request.
+- Added regression coverage for deep cycles, long acyclic chains, and missing bindings at the end of a dependency chain.
+- Added `benchmarks/profile_autowiring.py` for repeatable standard-library `cProfile` runs.
+- Added the profiling notes in `docs/PROFILE_V1.3.0.md`.
 
 ### Changed
 
 - `register_auto()` now compiles and caches constructor bindings at registration time instead of inspecting the constructor during every resolution.
 - Documented that graph validation cannot infer dependencies hidden inside arbitrary provider callables.
+- Added support for resolving forward-reference names against registered container keys when local type hints cannot be evaluated immediately.
+
+### Testing and release
+
+- Verified with 55 tests, Ruff, and mypy.
+- Built and validated wheel and source distributions with `python -m build` and `twine check`.
+- CI tested Python 3.8 through 3.13.
+- FastAPI request-scope behavior was verified with two dependencies in one request and with cleanup between requests.
+- The local cached-autowiring profile measured approximately 2,310 ns per lookup on CPython 3.12.3 for the documented workload. This is a local comparison, not a general performance guarantee.
 
 ## [1.2.0] - 2026-12-18
 
