@@ -20,6 +20,7 @@ from typing import (
     List,
     Optional,
     Set,
+    Tuple,
     Type,
     TypeVar,
     Union,
@@ -27,7 +28,12 @@ from typing import (
     get_type_hints,
 )
 
-from .get_it import DependencyNotRegisteredError, GetItException, InvalidDependencyTypeError
+from .get_it import (
+    CircularDependencyError,
+    DependencyNotRegisteredError,
+    GetItException,
+    InvalidDependencyTypeError,
+)
 
 T = TypeVar("T")
 Provider = Callable[[], Union[T, Awaitable[T]]]
@@ -46,11 +52,20 @@ class DisposalError(GetItException):
         self.errors = errors
 
 
+class DependencyGraphError(GetItException):
+    """Raised when application-owned registrations form an invalid graph."""
+
+
+class MissingDependencyError(DependencyGraphError):
+    """Raised when graph validation finds an unregistered required dependency."""
+
+
 @dataclass(frozen=True)
 class _Registration:
     provider: Provider[Any]
     lifetime: str
     owns_result: bool
+    dependencies: Optional[Tuple[Tuple[Key, bool], ...]] = None
 
 
 class _Scope(AbstractContextManager, AbstractAsyncContextManager):
@@ -144,12 +159,18 @@ class Container:
         self._register_key(name, provider, lifetime=lifetime, owned=owned)
 
     def _register_key(
-        self, key: Key, provider: Provider[Any], *, lifetime: str, owned: bool
+        self,
+        key: Key,
+        provider: Provider[Any],
+        *,
+        lifetime: str,
+        owned: bool,
+        dependencies: Optional[Tuple[Tuple[Key, bool], ...]] = None,
     ) -> None:
         self._ensure_open()
         if lifetime not in {"singleton", "scoped", "transient"}:
             raise InvalidDependencyTypeError("lifetime must be singleton, scoped, or transient")
-        self._registrations[key] = _Registration(provider, lifetime, owned)
+        self._registrations[key] = _Registration(provider, lifetime, owned, dependencies)
         self._singletons.pop(key, None)
         self._owned_singletons.discard(key)
 
@@ -169,43 +190,114 @@ class Container:
         if not isinstance(dependency, type):
             raise InvalidDependencyTypeError("dependency must be a type")
 
-        def provider() -> T:
-            try:
-                signature = inspect.signature(dependency.__init__)
-                hints = get_type_hints(dependency.__init__)
-            except (TypeError, NameError) as exc:
-                raise InvalidDependencyTypeError(
-                    f"Cannot inspect constructor for '{dependency.__qualname__}'"
-                ) from exc
+        try:
+            signature = inspect.signature(dependency.__init__)
+            hints = get_type_hints(dependency.__init__)
+        except (TypeError, NameError):
+            # A local class may refer to another local class that is not in the
+            # function's globals yet. Keep its string annotation and resolve it
+            # against the container registrations later.
+            hints = {}
 
-            arguments: Dict[str, Any] = {}
-            for parameter in signature.parameters.values():
-                if parameter.name == "self" or parameter.kind in {
-                    inspect.Parameter.VAR_POSITIONAL,
-                    inspect.Parameter.VAR_KEYWORD,
-                }:
+        bindings: List[Tuple[str, Key, bool]] = []
+        graph_dependencies: List[Tuple[Key, bool]] = []
+        for parameter in signature.parameters.values():
+            if parameter.name == "self" or parameter.kind in {
+                inspect.Parameter.VAR_POSITIONAL,
+                inspect.Parameter.VAR_KEYWORD,
+            }:
+                continue
+            annotation = hints.get(parameter.name, parameter.annotation)
+            if annotation is inspect.Parameter.empty:
+                if parameter.default is not inspect.Parameter.empty:
                     continue
-                annotation = hints.get(parameter.name, parameter.annotation)
-                if annotation is inspect.Parameter.empty:
-                    if parameter.default is not inspect.Parameter.empty:
-                        continue
-                    raise InvalidDependencyTypeError(
-                        f"Constructor parameter '{parameter.name}' on "
-                        f"'{dependency.__qualname__}' needs a type annotation"
-                    )
+                raise InvalidDependencyTypeError(
+                    f"Constructor parameter '{parameter.name}' on "
+                    f"'{dependency.__qualname__}' needs a type annotation"
+                )
+            if not isinstance(annotation, (type, str)):
+                raise InvalidDependencyTypeError(
+                    f"Constructor parameter '{parameter.name}' on "
+                    f"'{dependency.__qualname__}' must use a type annotation"
+                )
+            required = parameter.default is inspect.Parameter.empty
+            bindings.append((parameter.name, annotation, required))
+            graph_dependencies.append((annotation, required))
+
+        def provider() -> T:
+            arguments: Dict[str, Any] = {}
+            for parameter_name, annotation, required in bindings:
                 try:
-                    arguments[parameter.name] = self.get(annotation)
+                    arguments[parameter_name] = self._get(self._resolve_dependency_key(annotation))
                 except DependencyNotRegisteredError:
-                    if parameter.default is not inspect.Parameter.empty:
+                    if not required:
                         continue
                     raise
             return dependency(**arguments)
 
-        self.register(dependency, provider, lifetime=lifetime, owned=owned)
+        self._register_key(
+            dependency,
+            provider,
+            lifetime=lifetime,
+            owned=owned,
+            dependencies=tuple(graph_dependencies),
+        )
 
     def scope(self, name: str = "scope") -> _Scope:
         self._ensure_open()
         return _Scope(self, name)
+
+    def validate_graph(self) -> None:
+        """Validate known constructor dependencies before serving requests.
+
+        The container can inspect dependencies declared by ``register_auto``.
+        Providers registered with ``register`` or ``register_named`` are opaque
+        callables and are therefore not inferred by this method.
+        """
+        self._ensure_open()
+        graph: Dict[Key, Tuple[Key, ...]] = {}
+        for key, registration in self._registrations.items():
+            if registration.dependencies is None:
+                continue
+            dependencies = []
+            for dependency, required in registration.dependencies:
+                resolved_dependency = self._resolve_dependency_key(dependency)
+                if resolved_dependency not in self._registrations:
+                    if required:
+                        label = dependency if isinstance(dependency, str) else dependency.__qualname__
+                        owner = key if isinstance(key, str) else key.__qualname__
+                        raise MissingDependencyError(
+                            f"Dependency '{owner}' requires unregistered '{label}'"
+                        )
+                    continue
+                dependencies.append(resolved_dependency)
+            graph[key] = tuple(dependencies)
+
+        visiting: List[Key] = []
+        visited: Set[Key] = set()
+
+        def visit(key: Key) -> None:
+            if key in visiting:
+                start = visiting.index(key)
+                cycle = visiting[start:] + [key]
+                path = " -> ".join(
+                    item if isinstance(item, str) else item.__qualname__ for item in cycle
+                )
+                raise CircularDependencyError(f"Dependency graph cycle: {path}")
+            if key in visited:
+                return
+            visiting.append(key)
+            for dependency in graph.get(key, ()):
+                visit(dependency)
+            visiting.pop()
+            visited.add(key)
+
+        for key in graph:
+            visit(key)
+
+    def validate(self) -> None:
+        """Alias for :meth:`validate_graph` for composition-root setup code."""
+        self.validate_graph()
 
     def get(self, dependency: Type[T]) -> T:
         return cast(T, self._get(dependency))
@@ -285,6 +377,19 @@ class Container:
         except KeyError:
             label = key if isinstance(key, str) else key.__qualname__
             raise DependencyNotRegisteredError(f"Dependency '{label}' is not registered")
+
+    def _resolve_dependency_key(self, dependency: Key) -> Key:
+        if not isinstance(dependency, str) or dependency in self._registrations:
+            return dependency
+        matches = [
+            key
+            for key in self._registrations
+            if isinstance(key, type)
+            and (key.__name__ == dependency or key.__qualname__ == dependency)
+        ]
+        if len(matches) == 1:
+            return matches[0]
+        return dependency
 
     def _ensure_open(self) -> None:
         if self._closed:

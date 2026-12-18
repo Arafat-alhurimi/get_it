@@ -6,10 +6,11 @@ Install the optional integration first:
 python -m pip install "getit-python[fastapi]"
 ```
 
-The integration contains two small helpers:
+The integration contains three small helpers:
 
 - `GetItFastAPI` closes the application-owned container at the end of the FastAPI lifespan.
 - `depends(container, Type)` creates a FastAPI dependency that calls `container.async_get(Type)`.
+- `add_request_scope_middleware(app, container)` creates one task-local scope per HTTP request.
 
 ## Application lifespan
 
@@ -48,6 +49,23 @@ app = FastAPI(lifespan=lifespan)
 
 `GetItFastAPI` calls `container.aclose()` after the lifespan exits. It does not create request scopes or register providers for you.
 
+## Automatic request scopes
+
+Install one middleware when every HTTP request should share scoped values:
+
+```python
+from fastapi import FastAPI
+
+from get_it import Container
+from get_it.integrations.fastapi import add_request_scope_middleware
+
+
+container = Container()
+app = add_request_scope_middleware(FastAPI(), container)
+```
+
+The middleware opens one task-local scope before the request and closes it after the response. Two dependencies resolved from the same container during one request see the same scoped value. Owned scoped values are disposed when the request finishes. It does not create database transactions or change the application lifespan.
+
 ## Injecting a service into a route
 
 Use `depends` with FastAPI's `Depends`. The same singleton is returned for each request in this example.
@@ -78,7 +96,7 @@ The dependency is asynchronous because it uses `async_get`. FastAPI awaits it be
 
 ## Request-scoped values
 
-`GetItFastAPI` does not create a scope for every request. If a route needs request-local state, define a generator dependency that opens and closes a scope around the request.
+If the middleware is not installed, a route that needs request-local state can define a generator dependency that opens and closes a scope explicitly.
 
 ```python
 from typing import AsyncIterator

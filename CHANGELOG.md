@@ -4,6 +4,16 @@ All notable changes are documented here. The project follows Semantic Versioning
 
 ## [Unreleased]
 
+### Added
+
+- Added `Container.validate_graph()` (and `validate()`) for missing bindings and circular dependencies declared by `register_auto()`.
+- Added `add_request_scope_middleware()` for one task-local `Container` scope per FastAPI HTTP request.
+
+### Changed
+
+- `register_auto()` now compiles and caches constructor bindings at registration time instead of inspecting the constructor during every resolution.
+- Documented that graph validation cannot infer dependencies hidden inside arbitrary provider callables.
+
 ## [1.2.0] - 2026-12-18
 
 ### Added
