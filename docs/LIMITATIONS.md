@@ -21,16 +21,17 @@ Use `Container` instead of extending the global registry when an application nee
 
 - `register_auto()` uses annotated constructor parameters and synchronous `get()` calls. Its constructor plan is cached when registration occurs. Classes with async constructor dependencies need an explicit async provider.
 - Autowiring does not inspect arbitrary factory functions, dataclasses, protocols, or unannotated required parameters.
-- `validate_graph()` checks missing and circular dependencies declared by `register_auto()`. Providers registered with `register()` or `register_named()` are opaque callables and cannot be inspected for dependencies.
+- `validate_graph()` checks missing and circular dependencies declared by `register_auto()`. With `raise_on_error=False` it returns all findings in a `GraphValidationReport`; providers registered with `register()` or `register_named()` are opaque callables and cannot be inspected for dependencies.
+- `describe_graph()` reports registration metadata and marks opaque providers with `dependencies_known=False`; it does not infer their implementation details.
 - Named registrations use exact string keys. The container does not provide aliases, wildcard lookup, or automatic name-to-type conversion.
-- The container does not build or validate a dependency graph before resolution. A recursive provider chain fails while it is being resolved.
+- The container does not infer a dependency graph for arbitrary provider callables. A recursive provider chain hidden inside such a callable fails while it is being resolved.
 - Providers are called by the container, but the objects they return must provide their own thread safety.
 - Only values registered or created with `owned=True` are closed by the container. Externally managed values remain the caller's responsibility.
 - There is no transaction or rollback mechanism for a group of registrations.
 
 ## FastAPI integration limitations
 
-The optional FastAPI module contains two helpers. `GetItFastAPI` closes the application-owned container during lifespan shutdown, and `depends()` resolves one dependency through `async_get()`.
+The optional FastAPI module contains three helpers. `GetItFastAPI` closes the application-owned container during lifespan shutdown, `depends()` resolves one dependency through `async_get()`, and `add_request_scope_middleware()` creates one task-local scope around each HTTP request.
 
 It does not, by default:
 

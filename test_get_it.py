@@ -797,6 +797,78 @@ class TestApplicationContainer:
         container.validate_graph()
         assert isinstance(container.get(Level1).value.value.value.leaf, Leaf)
 
+    def test_graph_validation_collects_missing_bindings_and_cycles(self):
+        from get_it import Container, DependencyGraphError
+
+        class MissingOne:
+            pass
+
+        class MissingTwo:
+            pass
+
+        class MissingRoot:
+            def __init__(self, first: MissingOne, second: MissingTwo):
+                self.first = first
+                self.second = second
+
+        class CycleA:
+            def __init__(self, value: "CycleB"):
+                self.value = value
+
+        class CycleB:
+            def __init__(self, value: "CycleA"):
+                self.value = value
+
+        container = Container()
+        container.register_auto(MissingRoot, owned=False)
+        container.register_auto(CycleA, owned=False)
+        container.register_auto(CycleB, owned=False)
+
+        report = container.validate_graph(raise_on_error=False)
+        assert report.is_valid is False
+        missing_owner = next(key for key in report.missing if key.endswith("MissingRoot"))
+        assert report.missing[missing_owner] == [
+            "TestApplicationContainer.test_graph_validation_collects_missing_bindings_and_cycles.<locals>.MissingOne",
+            "TestApplicationContainer.test_graph_validation_collects_missing_bindings_and_cycles.<locals>.MissingTwo",
+        ]
+        assert any(
+            cycle[-1] == cycle[0]
+            and all(item.endswith(name) for item, name in zip(cycle, ("CycleA", "CycleB", "CycleA")))
+            for cycle in report.cycles
+        )
+        assert report.as_dict()["is_valid"] is False
+
+        with pytest.raises(DependencyGraphError, match="Missing dependencies.*cycles"):
+            container.validate_graph()
+
+    def test_describe_graph_returns_registration_metadata(self):
+        from get_it import Container
+
+        class Repository:
+            pass
+
+        class Service:
+            def __init__(self, repository: Repository):
+                self.repository = repository
+
+        container = Container()
+        container.register_singleton(Repository(), owned=False)
+        container.register_auto(Service, owned=True)
+        container.register_named("config", lambda: {"debug": True}, owned=False)
+
+        graph = container.describe_graph()
+        repository_key = next(key for key in graph if key.endswith("Repository"))
+        service_key = next(key for key in graph if key.endswith("Service"))
+        assert graph[repository_key] == {
+            "lifetime": "singleton",
+            "owned": False,
+            "dependencies": [],
+            "dependencies_known": False,
+        }
+        assert graph[service_key]["dependencies"] == [repository_key]
+        assert graph[service_key]["dependencies_known"] is True
+        assert graph["config"]["dependencies_known"] is False
+
     def test_named_async_resolution(self):
         async def scenario():
             from get_it import Container
@@ -919,6 +991,158 @@ class TestApplicationContainer:
 
             assert first_response.json() == {"same": True, "closed": False}
             assert second_response.json() == {"same": True, "closed": False}
+            assert len(created) == 2
+            assert all(resource.closed for resource in created)
+
+        asyncio.run(scenario())
+
+    def test_fastapi_request_scope_is_disposed_when_route_raises(self):
+        async def scenario():
+            pytest.importorskip("fastapi")
+            from fastapi import Depends, FastAPI
+            from httpx import ASGITransport, AsyncClient
+
+            from get_it import Container
+            from get_it.integrations.fastapi import add_request_scope_middleware, depends
+
+            class Resource:
+                def __init__(self):
+                    self.closed = False
+
+                async def aclose(self):
+                    self.closed = True
+
+            created = []
+            container = Container()
+
+            def create_resource():
+                resource = Resource()
+                created.append(resource)
+                return resource
+
+            container.register_scoped(Resource, create_resource, owned=True)
+            app = add_request_scope_middleware(FastAPI(), container)
+
+            @app.get("/error")
+            async def error(_: Resource = Depends(depends(container, Resource))):
+                raise RuntimeError("route failed")
+
+            async with AsyncClient(
+                transport=ASGITransport(app=app, raise_app_exceptions=False),
+                base_url="http://test",
+            ) as client:
+                response = await client.get("/error")
+
+            assert response.status_code == 500
+            assert len(created) == 1
+            assert created[0].closed
+
+        asyncio.run(scenario())
+
+    def test_fastapi_request_scope_is_disposed_when_request_is_cancelled(self):
+        async def scenario():
+            pytest.importorskip("fastapi")
+            from fastapi import Depends, FastAPI
+
+            from get_it import Container
+            from get_it.integrations.fastapi import add_request_scope_middleware, depends
+
+            class Resource:
+                def __init__(self):
+                    self.closed = False
+
+                async def aclose(self):
+                    self.closed = True
+
+            started = asyncio.Event()
+            created = []
+            container = Container()
+
+            def create_resource():
+                resource = Resource()
+                created.append(resource)
+                return resource
+
+            container.register_scoped(Resource, create_resource, owned=True)
+            app = add_request_scope_middleware(FastAPI(), container)
+
+            @app.get("/wait")
+            async def wait(_: Resource = Depends(depends(container, Resource))):
+                started.set()
+                await asyncio.Event().wait()
+
+            scope = {
+                "type": "http",
+                "asgi": {"version": "3.0", "spec_version": "2.3"},
+                "http_version": "1.1",
+                "method": "GET",
+                "scheme": "http",
+                "path": "/wait",
+                "raw_path": b"/wait",
+                "query_string": b"",
+                "headers": [],
+                "client": ("test", 1),
+                "server": ("test", 80),
+            }
+            messages = []
+
+            async def receive():
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            async def send(message):
+                messages.append(message)
+
+            request = asyncio.create_task(app(scope, receive, send))
+            await started.wait()
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+
+            assert messages == []
+            assert len(created) == 1
+            assert created[0].closed
+
+        asyncio.run(scenario())
+
+    def test_fastapi_request_scopes_are_isolated_for_concurrent_requests(self):
+        async def scenario():
+            pytest.importorskip("fastapi")
+            from fastapi import Depends, FastAPI
+            from httpx import ASGITransport, AsyncClient
+
+            from get_it import Container
+            from get_it.integrations.fastapi import add_request_scope_middleware, depends
+
+            class Resource:
+                def __init__(self):
+                    self.closed = False
+
+                async def aclose(self):
+                    self.closed = True
+
+            created = []
+            container = Container()
+
+            def create_resource():
+                resource = Resource()
+                created.append(resource)
+                return resource
+
+            container.register_scoped(Resource, create_resource, owned=True)
+            app = add_request_scope_middleware(FastAPI(), container)
+
+            @app.get("/identity")
+            async def identity(resource: Resource = Depends(depends(container, Resource))):
+                await asyncio.sleep(0)
+                return {"identity": id(resource)}
+
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                responses = await asyncio.gather(
+                    client.get("/identity"), client.get("/identity")
+                )
+
+            identities = [response.json()["identity"] for response in responses]
+            assert len(set(identities)) == 2
             assert len(created) == 2
             assert all(resource.closed for resource in created)
 
