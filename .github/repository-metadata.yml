@@ -1,0 +1,26 @@
+# Canonical repository-discovery metadata.
+# GitHub does not apply this file automatically; keep it synchronized with
+# the repository description and Topics configured in GitHub Settings.
+repository:
+  name: get_it
+  description: >-
+    Lightweight Python dependency-injection container with type-based
+    resolution, lifecycles, async providers, scopes, and optional FastAPI
+    integration.
+  homepage: https://pypi.org/project/getit-python/
+  topics:
+    - python
+    - python-library
+    - dependency-injection
+    - service-locator
+    - dependency-container
+    - ioc-container
+    - asyncio
+    - fastapi
+    - typed-python
+    - open-source
+
+release:
+  current_stable: 1.0.2
+  current_pre_release: 1.1.0rc1
+  current_pre_release_is_marked_as_prerelease: true
