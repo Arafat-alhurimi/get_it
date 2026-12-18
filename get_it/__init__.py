@@ -5,6 +5,7 @@ from get_it.container import (
     ContainerClosedError,
     DependencyGraphError,
     DisposalError,
+    GraphValidationReport,
     MissingDependencyError,
 )
 from get_it.get_it import (
@@ -47,5 +48,6 @@ __all__ = [
     "ContainerClosedError",
     "DisposalError",
     "DependencyGraphError",
+    "GraphValidationReport",
     "MissingDependencyError",
 ]

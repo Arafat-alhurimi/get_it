@@ -4,6 +4,12 @@ All notable changes are documented here. The project follows Semantic Versioning
 
 ## [Unreleased]
 
+### Added
+
+- Added `GraphValidationReport` and `validate_graph(raise_on_error=False)` to collect all known missing bindings and cycles in one result.
+- Added `Container.describe_graph()` for CI and diagnostic output.
+- Added FastAPI request-scope tests for route exceptions, cancellation, and concurrent requests.
+
 ## [1.3.0] - 2026-12-18
 
 ### Added

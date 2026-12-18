@@ -52,8 +52,45 @@ class DisposalError(GetItException):
         self.errors = errors
 
 
+@dataclass(frozen=True)
+class GraphValidationReport:
+    """Structured result returned by dependency graph validation."""
+
+    missing: Dict[str, List[str]]
+    cycles: List[List[str]]
+
+    @property
+    def is_valid(self) -> bool:
+        return not self.missing and not self.cycles
+
+    def as_dict(self) -> Dict[str, Any]:
+        """Return a JSON-friendly copy for CI logs and diagnostics."""
+        return {
+            "missing": {owner: list(dependencies) for owner, dependencies in self.missing.items()},
+            "cycles": [list(cycle) for cycle in self.cycles],
+            "is_valid": self.is_valid,
+        }
+
+    def format(self) -> str:
+        parts: List[str] = []
+        if self.missing:
+            missing = "; ".join(
+                f"{owner} requires {', '.join(dependencies)}"
+                for owner, dependencies in self.missing.items()
+            )
+            parts.append(f"Missing dependencies: {missing}")
+        if self.cycles:
+            cycles = "; ".join(" -> ".join(cycle) for cycle in self.cycles)
+            parts.append(f"Dependency graph cycles: {cycles}")
+        return " | ".join(parts) or "Dependency graph is valid"
+
+
 class DependencyGraphError(GetItException):
     """Raised when application-owned registrations form an invalid graph."""
+
+    def __init__(self, message: str, report: Optional[GraphValidationReport] = None) -> None:
+        super().__init__(message)
+        self.report = report
 
 
 class MissingDependencyError(DependencyGraphError):
@@ -247,15 +284,17 @@ class Container:
         self._ensure_open()
         return _Scope(self, name)
 
-    def validate_graph(self) -> None:
+    def validate_graph(self, *, raise_on_error: bool = True) -> GraphValidationReport:
         """Validate known constructor dependencies before serving requests.
 
         The container can inspect dependencies declared by ``register_auto``.
         Providers registered with ``register`` or ``register_named`` are opaque
-        callables and are therefore not inferred by this method.
+        callables and are therefore not inferred by this method. Set
+        ``raise_on_error=False`` to collect all issues for CI or diagnostics.
         """
         self._ensure_open()
         graph: Dict[Key, Tuple[Key, ...]] = {}
+        missing: Dict[str, List[str]] = {}
         for key, registration in self._registrations.items():
             if registration.dependencies is None:
                 continue
@@ -264,40 +303,79 @@ class Container:
                 resolved_dependency = self._resolve_dependency_key(dependency)
                 if resolved_dependency not in self._registrations:
                     if required:
-                        label = dependency if isinstance(dependency, str) else dependency.__qualname__
-                        owner = key if isinstance(key, str) else key.__qualname__
-                        raise MissingDependencyError(
-                            f"Dependency '{owner}' requires unregistered '{label}'"
-                        )
+                        owner = self._key_label(key)
+                        missing.setdefault(owner, []).append(self._key_label(dependency))
                     continue
                 dependencies.append(resolved_dependency)
             graph[key] = tuple(dependencies)
 
         visiting: List[Key] = []
+        visiting_indexes: Dict[Key, int] = {}
         visited: Set[Key] = set()
+        cycles: List[List[str]] = []
+        cycle_signatures: Set[Tuple[str, ...]] = set()
 
         def visit(key: Key) -> None:
-            if key in visiting:
-                start = visiting.index(key)
-                cycle = visiting[start:] + [key]
-                path = " -> ".join(
-                    item if isinstance(item, str) else item.__qualname__ for item in cycle
-                )
-                raise CircularDependencyError(f"Dependency graph cycle: {path}")
+            if key in visiting_indexes:
+                cycle = visiting[visiting_indexes[key] :] + [key]
+                labels = [self._key_label(item) for item in cycle]
+                rotations = [
+                    tuple(labels[index:-1] + labels[:index] + [labels[index]])
+                    for index in range(len(labels) - 1)
+                ]
+                signature = min(rotations)
+                if signature not in cycle_signatures:
+                    cycle_signatures.add(signature)
+                    cycles.append(list(signature))
+                return
             if key in visited:
                 return
             visiting.append(key)
+            visiting_indexes[key] = len(visiting) - 1
             for dependency in graph.get(key, ()):
                 visit(dependency)
             visiting.pop()
+            visiting_indexes.pop(key, None)
             visited.add(key)
 
         for key in graph:
             visit(key)
 
-    def validate(self) -> None:
+        report = GraphValidationReport(missing=missing, cycles=cycles)
+        if raise_on_error and not report.is_valid:
+            message = report.format()
+            if report.missing and not report.cycles:
+                raise MissingDependencyError(message, report)
+            if report.cycles and not report.missing:
+                error = CircularDependencyError(message)
+                setattr(error, "report", report)
+                raise error
+            raise DependencyGraphError(message, report)
+        return report
+
+    def validate(self, *, raise_on_error: bool = True) -> GraphValidationReport:
         """Alias for :meth:`validate_graph` for composition-root setup code."""
-        self.validate_graph()
+        return self.validate_graph(raise_on_error=raise_on_error)
+
+    def describe_graph(self) -> Dict[str, Dict[str, Any]]:
+        """Return registration metadata in a structure suitable for CI output."""
+        self._ensure_open()
+        description: Dict[str, Dict[str, Any]] = {}
+        for key, registration in self._registrations.items():
+            known = registration.dependencies is not None
+            dependencies = []
+            if registration.dependencies is not None:
+                dependencies = [
+                    self._key_label(self._resolve_dependency_key(dependency))
+                    for dependency, _ in registration.dependencies
+                ]
+            description[self._key_label(key)] = {
+                "lifetime": registration.lifetime,
+                "owned": registration.owns_result,
+                "dependencies": dependencies,
+                "dependencies_known": known,
+            }
+        return description
 
     def get(self, dependency: Type[T]) -> T:
         return cast(T, self._get(dependency))
@@ -390,6 +468,10 @@ class Container:
         if len(matches) == 1:
             return matches[0]
         return dependency
+
+    @staticmethod
+    def _key_label(key: Key) -> str:
+        return key if isinstance(key, str) else key.__qualname__
 
     def _ensure_open(self) -> None:
         if self._closed:
