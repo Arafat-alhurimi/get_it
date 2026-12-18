@@ -181,7 +181,7 @@ Run the local resolution benchmark with:
 python benchmarks/resolve_overhead.py
 ```
 
-It compares singleton, scoped, and transient lookups in both APIs. Set `BENCHMARK_NUMBER` or `BENCHMARK_REPEAT` to change the sample size. Results depend on the interpreter and machine, so use the script to compare changes on the same setup rather than as a cross-machine performance claim.
+It compares the legacy singleton and factory lookups with `Container` singleton, scoped, transient, named, and constructor-autowired lookups. Set `BENCHMARK_NUMBER` or `BENCHMARK_REPEAT` to change the sample size. Results depend on the interpreter and machine, so use the script to compare changes on the same setup rather than as a cross-machine performance claim.
 
 ## Development
 
