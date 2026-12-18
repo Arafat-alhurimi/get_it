@@ -19,8 +19,9 @@ Use `Container` instead of extending the global registry when an application nee
 
 `Container` covers the application-owned cases, but it does not try to be a full dependency-injection framework:
 
-- `register_auto()` uses annotated constructor parameters and synchronous `get()` calls. Classes with async constructor dependencies need an explicit async provider.
+- `register_auto()` uses annotated constructor parameters and synchronous `get()` calls. Its constructor plan is cached when registration occurs. Classes with async constructor dependencies need an explicit async provider.
 - Autowiring does not inspect arbitrary factory functions, dataclasses, protocols, or unannotated required parameters.
+- `validate_graph()` checks missing and circular dependencies declared by `register_auto()`. Providers registered with `register()` or `register_named()` are opaque callables and cannot be inspected for dependencies.
 - Named registrations use exact string keys. The container does not provide aliases, wildcard lookup, or automatic name-to-type conversion.
 - The container does not build or validate a dependency graph before resolution. A recursive provider chain fails while it is being resolved.
 - Providers are called by the container, but the objects they return must provide their own thread safety.
@@ -31,14 +32,13 @@ Use `Container` instead of extending the global registry when an application nee
 
 The optional FastAPI module contains two helpers. `GetItFastAPI` closes the application-owned container during lifespan shutdown, and `depends()` resolves one dependency through `async_get()`.
 
-It does not:
+It does not, by default:
 
-- create a scope for every request automatically;
 - register routes, middleware, or application state;
 - manage database sessions or transactions;
 - convert a global `GetIt` registry into a request-scoped container.
 
-For request-local values, open `container.scope()` in a generator dependency. The complete pattern is in [FASTAPI.md](FASTAPI.md).
+Use `add_request_scope_middleware(app, container)` when every HTTP request should have one task-local scope. Without that middleware, open `container.scope()` explicitly in a generator dependency. The complete patterns are in [FASTAPI.md](FASTAPI.md).
 
 ## Supported Python versions
 

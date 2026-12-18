@@ -664,6 +664,50 @@ class TestApplicationContainer:
         service = container.get(Service)
         assert service.repository is repository
 
+    def test_graph_validation_reports_missing_auto_binding(self):
+        from get_it import Container, MissingDependencyError
+
+        class Repository:
+            pass
+
+        class Service:
+            def __init__(self, repository: Repository):
+                self.repository = repository
+
+        container = Container()
+        container.register_auto(Service, owned=False)
+        with pytest.raises(MissingDependencyError, match="Repository"):
+            container.validate_graph()
+
+    def test_graph_validation_reports_auto_binding_cycle(self):
+        from get_it import CircularDependencyError, Container
+
+        class First:
+            def __init__(self, second: "Second"):
+                self.second = second
+
+        class Second:
+            def __init__(self, first: First):
+                self.first = first
+
+        container = Container()
+        container.register_auto(First, owned=False)
+        container.register_auto(Second, owned=False)
+        with pytest.raises(CircularDependencyError, match="First.*Second.*First"):
+            container.validate_graph()
+
+    def test_graph_validation_allows_missing_default_binding(self):
+        from get_it import Container
+
+        class Service:
+            def __init__(self, label: str = "default"):
+                self.label = label
+
+        container = Container()
+        container.register_auto(Service, owned=False)
+        container.validate()
+        assert container.get(Service).label == "default"
+
     def test_named_async_resolution(self):
         async def scenario():
             from get_it import Container
@@ -743,6 +787,51 @@ class TestApplicationContainer:
                     response = await client.get("/health")
                     assert response.json() == {"closed": False}
             assert service.closed
+
+        asyncio.run(scenario())
+
+    def test_fastapi_request_scope_middleware_shares_and_disposes_scoped_values(self):
+        async def scenario():
+            pytest.importorskip("fastapi")
+            from fastapi import Depends, FastAPI
+            from httpx import ASGITransport, AsyncClient
+
+            from get_it import Container
+            from get_it.integrations.fastapi import add_request_scope_middleware, depends
+
+            class RequestResource:
+                def __init__(self):
+                    self.closed = False
+
+                async def aclose(self):
+                    self.closed = True
+
+            container = Container()
+            created = []
+
+            def create_resource():
+                resource = RequestResource()
+                created.append(resource)
+                return resource
+
+            container.register_scoped(RequestResource, create_resource, owned=True)
+            app = add_request_scope_middleware(FastAPI(), container)
+
+            @app.get("/scope")
+            async def scope(
+                first: RequestResource = Depends(depends(container, RequestResource)),
+                second: RequestResource = Depends(depends(container, RequestResource)),
+            ):
+                return {"same": first is second, "closed": first.closed}
+
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                first_response = await client.get("/scope")
+                second_response = await client.get("/scope")
+
+            assert first_response.json() == {"same": True, "closed": False}
+            assert second_response.json() == {"same": True, "closed": False}
+            assert len(created) == 2
+            assert all(resource.closed for resource in created)
 
         asyncio.run(scenario())
 

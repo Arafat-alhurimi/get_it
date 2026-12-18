@@ -131,7 +131,7 @@ container.register_auto(Service, owned=False)
 service = container.get(Service)
 ```
 
-Autowiring is limited to annotated synchronous constructors. Use an explicit provider for async construction or more involved setup.
+Autowiring is limited to annotated synchronous constructors. Its constructor plan is inspected when `register_auto` is called, not on every lookup. Use `container.validate_graph()` after registration to catch missing required bindings and cycles between autowired classes. Use an explicit provider for async construction or more involved setup.
 
 Providers may be synchronous or asynchronous. Use `async_get` for an async provider:
 

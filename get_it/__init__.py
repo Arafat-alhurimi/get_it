@@ -1,6 +1,12 @@
 """Public exports for the GetIt service locator and application container."""
 
-from get_it.container import Container, ContainerClosedError, DisposalError
+from get_it.container import (
+    Container,
+    ContainerClosedError,
+    DependencyGraphError,
+    DisposalError,
+    MissingDependencyError,
+)
 from get_it.get_it import (
     AsyncDependencyError,
     CircularDependencyError,
@@ -40,4 +46,6 @@ __all__ = [
     "Container",
     "ContainerClosedError",
     "DisposalError",
+    "DependencyGraphError",
+    "MissingDependencyError",
 ]
